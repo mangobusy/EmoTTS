@@ -1,15 +1,13 @@
 import argparse
 import json
 from pathlib import Path
-
 import librosa
 import torch
 from tqdm import tqdm
 
-
 def main():
     parser = argparse.ArgumentParser(description="UTMOS Evaluation")
-    parser.add_argument("--audio_dir", type=str, required=True, help="Audio file path.")
+    parser.add_argument("--audio_dir", type=str, default="/root/autodl-tmp/EmoVoice/checkpoint/UT-EN-20/EN-6/pred_audio/neutral_prompt_speech", help="Audio file path.")
     parser.add_argument("--ext", type=str, default="wav", help="Audio extension.")
     args = parser.parse_args()
 

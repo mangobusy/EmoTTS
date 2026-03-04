@@ -94,6 +94,11 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
             # breakpoint()
             pbar = tqdm(colour="blue", desc=f"Training Epoch: {epoch+1}", total=total_length, dynamic_ncols=True)
             for step, batch in enumerate(train_dataloader):
+                # ==============================================================================
+                global_dataloader_step = epoch * len(train_dataloader) + step
+                    # 再除以 GA，算出真正的模型更新步数（作为 WandB 的 X 轴）
+                global_opt_step = global_dataloader_step // gradient_accumulation_steps
+                # ==============================================================================
                 for key in batch.keys():
                     if train_config.enable_fsdp or train_config.enable_ddp:
                         batch[key] = batch[key].to(local_rank) if isinstance(batch[key], torch.Tensor) else batch[key]
@@ -150,18 +155,18 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                         layer_loss_values = [l / gradient_accumulation_steps for l in layer_loss_values]
                         layer_loss["layer_loss"] = layer_loss_values
                     if emotion_acc is not None:
-                        layer_loss["emotion_acc"] = emotion_acc / gradient_accumulation_steps
+                        layer_loss["emotion_acc"] = emotion_acc
                 elif isinstance(layer_loss, list):
                     layer_loss = [l / gradient_accumulation_steps for l in layer_loss]
                 # layer_loss = [l / gradient_accumulation_steps for l in layer_loss]
                 # acc = acc / gradient_accumulation_steps
                 # audio_acc = [acc / gradient_accumulation_steps for acc in audio_acc]
-                acc = acc / gradient_accumulation_steps
+                acc = acc
 
                 if isinstance(audio_acc, list):
-                    audio_acc = [a / gradient_accumulation_steps for a in audio_acc]
+                    audio_acc = [a for a in audio_acc]
                 else:
-                    audio_acc = audio_acc / gradient_accumulation_steps
+                    audio_acc = audio_acc
                     audio_acc = [audio_acc] 
                 # ==================== WandB 日志记录 START ====================
                 if log_config.use_wandb and step % log_config.log_interval == 0:
@@ -194,8 +199,10 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                     if train_config.enable_fsdp or train_config.enable_ddp:
                         if rank == 0:
                             wandb.log(log_dict, step=(epoch * total_length + step))
+                            # wandb.log(log_dict, step=global_opt_step)                           
                     else:
                         wandb.log(log_dict, step=(epoch * total_length + step))
+                        # wandb.log(log_dict, step=global_opt_step)
                 # ==================== WandB 日志记录 END ======================
                 
                 '''
@@ -227,10 +234,13 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                 if train_config.use_fp16:
                     # breakpoint()
                     # if fp16 is enabled, use gradient scaler to handle gradient update
+                    
                     scaler.scale(loss).backward()
+                    
                     if (step + 1) % gradient_accumulation_steps == 0 or step == len(train_dataloader) - 1:
                         scaler.step(optimizer)
-                        scaler.update()
+                        scaler.update()                        
+
                         if lr_scheduler is not None:
                             lr_scheduler.step()
                             current_lr = lr_scheduler.get_last_lr()[0]
@@ -238,12 +248,24 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                             current_lr = optimizer.param_groups[0]["lr"]
                         if current_lr == 0:
                             break
-                        if log_config.use_wandb and step % log_config.log_interval == 0:
+                        # print("current_lr:", current_lr)
+                        # print("log_config.use_wandb:", log_config.use_wandb)
+                        # print("step % log_config.log_interval:", step % log_config.log_interval)
+                        # print("gradient_accumulation_steps - 1:", gradient_accumulation_steps - 1)
+                        # if log_config.use_wandb and step % log_config.log_interval == gradient_accumulation_steps - 1:
+                        if log_config.use_wandb:
+                            
                             if train_config.enable_fsdp or train_config.enable_ddp:
                                 if rank==0:
                                     wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
+                                    # wandb.log({"lr":current_lr}, step=global_opt_step)
+                                    
                             else:
                                 wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
+                                # wandb.log({"lr":current_lr}, step=global_opt_step)
+
+                            # print("True 2")
+                            # breakpoint()
                         optimizer.zero_grad()
                         pbar.update(1)
                 else:
@@ -251,6 +273,7 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                     loss.backward()
                     if (step + 1) % gradient_accumulation_steps == 0 or step == len(train_dataloader) - 1:
                         optimizer.step()
+                        
                         if lr_scheduler is not None:
                             lr_scheduler.step()
                             current_lr = lr_scheduler.get_last_lr()[0]
@@ -262,8 +285,12 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                             if train_config.enable_fsdp or train_config.enable_ddp:
                                 if rank==0:
                                     wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
+                                    # wandb.log({"lr":current_lr}, step=global_opt_step)
+                                    
                             else:
                                 wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
+                                # wandb.log({"lr":current_lr}, step=global_opt_step)
+
                         optimizer.zero_grad()
                         pbar.update(1)
                 # 更新进度条描述
@@ -312,6 +339,7 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                         eval_text_acc = rest[0] if rest else -1  # text_acc
                         eval_audio_acc = rest[1] if rest else -1
                         eval_emotion_acc = rest[2] if len(rest) > 2 else -1
+                        eval_audio_loss = rest[3] if len(rest) > 3 else -1
                         is_best = eval_loss < best_val_loss # 或者使用 acc 判断
                         current_metric = eval_text_acc
                     # ====================================================
@@ -495,9 +523,9 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                         if log_config.use_wandb:
                             if train_config.enable_fsdp or train_config.enable_ddp:
                                 if rank==0:
-                                    wandb.log({"valid/val_loss":eval_loss, "valid/val_perplexity":eval_ppl, "valid/best_val_loss":best_val_loss, "valid/val_text_acc":val_text_acc[-1], "valid/val_emotion_acc":val_emotion_acc[-1], "valid/val_audio_acc":val_audio_acc[-1], "valid/val_best_audio_acc":best_val_audio_acc, "valid/val_best_text_acc":best_val_text_acc, "valid/val_best_emotion_acc":best_val_emotion_acc })
+                                    wandb.log({"valid/val_loss":eval_loss, "valid/val_perplexity":eval_ppl, "valid/best_val_loss":best_val_loss, "valid/val_text_acc":val_text_acc[-1], "valid/val_emotion_acc":val_emotion_acc[-1], "valid/val_audio_acc":val_audio_acc[-1], "valid/val_audio_loss":eval_audio_loss,"valid/val_best_audio_acc":best_val_audio_acc, "valid/val_best_text_acc":best_val_text_acc, "valid/val_best_emotion_acc":best_val_emotion_acc })
                             else:
-                                wandb.log({"valid/val_loss":eval_loss, "valid/val_perplexity":eval_ppl, "valid/best_val_loss":best_val_loss, "valid/val_text_acc":val_text_acc[-1], "valid/val_emotion_acc":val_emotion_acc[-1],"valid/val_audio_acc":val_audio_acc[-1], "valid/val_best_audio_acc":best_val_audio_acc, "valid/val_best_text_acc":best_val_text_acc, "valid/val_best_emotion_acc":best_val_emotion_acc })
+                                wandb.log({"valid/val_loss":eval_loss, "valid/val_perplexity":eval_ppl, "valid/best_val_loss":best_val_loss, "valid/val_text_acc":val_text_acc[-1], "valid/val_emotion_acc":val_emotion_acc[-1],"valid/val_audio_acc":val_audio_acc[-1], "valid/val_audio_loss":eval_audio_loss,"valid/val_best_audio_acc":best_val_audio_acc, "valid/val_best_text_acc":best_val_text_acc, "valid/val_best_emotion_acc":best_val_emotion_acc })
 
                 if train_config.run_test_during_validation and stage != 1:
                     if train_config.enable_fsdp or train_config.enable_ddp:
@@ -631,6 +659,7 @@ def evaluation(model,train_config, eval_dataloader, local_rank, tokenizer):
     eval_text_acc = 0.0
     eval_audio_acc = 0.0
     eval_emotion_acc = 0.0
+    eval_audio_loss = 0.0
     # eval_emotion_acc_count = 0
     autocast = torch.cuda.amp.autocast if train_config.use_fp16 else nullcontext
 
@@ -666,7 +695,7 @@ def evaluation(model,train_config, eval_dataloader, local_rank, tokenizer):
                     # Stage 2 Evaluation (Generation)
                     text_acc = rest[0] if rest else -1   # text_acc
                     # print("acc:",acc)
-                    audio_acc = (rest[1][0]+rest[1][1]+rest[1][2]) if rest else -1
+                    audio_acc = rest[1] if rest else -1
                     # print("audio_acc:",audio_acc)
                     layer_loss = rest[2] if len(rest) > 2 else None
                     if isinstance(layer_loss, dict) and layer_loss.get("emotion_acc") is not None:
@@ -675,8 +704,10 @@ def evaluation(model,train_config, eval_dataloader, local_rank, tokenizer):
                     
                     # breakpoint()
                     eval_text_acc += text_acc  # text_acc
-                    eval_audio_acc += audio_acc
-                    
+                    eval_audio_acc += audio_acc[0]
+                    layer_loss_values = layer_loss.get("layer_loss") if isinstance(layer_loss, dict) else layer_loss
+                    if isinstance(layer_loss_values, list) and layer_loss_values:
+                        eval_audio_loss += sum(layer_loss_values[:-1]) if len(layer_loss_values) > 1 else layer_loss_values[0]
                     # Decode predictions (仅在 Stage 2 进行)
                     try:
                         preds = torch.argmax(outputs.logits, -1)
@@ -693,7 +724,8 @@ def evaluation(model,train_config, eval_dataloader, local_rank, tokenizer):
                 # emotion_acc_display = (eval_emotion_acc / eval_emotion_acc_count if eval_emotion_acc_count > 0 else 0.0)
                 pbar.set_description(
                      f"step: {step+1}/{total_length}, eval_loss: {eval_loss/(step+1):.4f}, "
-                     f"eval_text_acc: {eval_text_acc/(step+1):.4f}, eval_emo_acc: {eval_emotion_acc:.4f}"
+                     f"eval_text_acc: {eval_text_acc/(step+1):.4f}, eval_audio_loss: {eval_audio_loss/(step+1):.4f}, "
+                     f"eval_emo_acc: {eval_emotion_acc:.4f}"
                  )
 
 
@@ -723,6 +755,8 @@ def evaluation(model,train_config, eval_dataloader, local_rank, tokenizer):
             eval_audio_acc = torch.tensor(eval_audio_acc).to(local_rank)
         if not isinstance(eval_emotion_acc, torch.Tensor):
             eval_emotion_acc = torch.tensor(eval_emotion_acc).to(local_rank)
+        if not isinstance(eval_audio_loss, torch.Tensor):
+            eval_audio_loss = torch.tensor(eval_audio_loss).to(local_rank)
         # if not isinstance(eval_emotion_acc_count, torch.Tensor):
         #     eval_emotion_acc_count = torch.tensor(eval_emotion_acc_count).to(local_rank)
         # ============ 修复代码 END ============
@@ -731,6 +765,7 @@ def evaluation(model,train_config, eval_dataloader, local_rank, tokenizer):
         dist.all_reduce(eval_text_acc, op=dist.ReduceOp.SUM)
         dist.all_reduce(eval_audio_acc, op=dist.ReduceOp.SUM)
         dist.all_reduce(eval_emotion_acc, op=dist.ReduceOp.SUM)
+        dist.all_reduce(eval_audio_loss, op=dist.ReduceOp.SUM)
         # dist.all_reduce(eval_emotion_acc_count, op=dist.ReduceOp.SUM)
 
     # Compute average loss and perplexity
@@ -738,7 +773,7 @@ def evaluation(model,train_config, eval_dataloader, local_rank, tokenizer):
     eval_text_acc = eval_text_acc / len(eval_dataloader)
     eval_audio_acc = eval_audio_acc / len(eval_dataloader)
     eval_emotion_acc = eval_emotion_acc / len(eval_dataloader)
-
+    eval_audio_loss = eval_audio_loss / len(eval_dataloader)
     # if isinstance(eval_emotion_acc_count, torch.Tensor):
     #     emotion_acc_count_value = eval_emotion_acc_count.item()
     # else:
@@ -751,6 +786,7 @@ def evaluation(model,train_config, eval_dataloader, local_rank, tokenizer):
         eval_text_acc = eval_text_acc/world_size
         eval_audio_acc = eval_audio_acc/world_size
         eval_emotion_acc = eval_emotion_acc/world_size
+        eval_audio_loss = eval_audio_loss/world_size
 
     eval_ppl = torch.exp(eval_loss)
     # Print evaluation metrics
@@ -761,7 +797,7 @@ def evaluation(model,train_config, eval_dataloader, local_rank, tokenizer):
     else:
         # logger.info(f" {eval_ppl=} {eval_loss=} {eval_text_acc=} {eval_audio_acc=}")
         logger.info(f" {eval_ppl=} {eval_loss=} {eval_text_acc=} {eval_audio_acc=} {eval_emotion_acc=}")
-    return eval_ppl, eval_loss, eval_text_acc, eval_audio_acc, eval_emotion_acc
+    return eval_ppl, eval_loss, eval_text_acc, eval_audio_acc, eval_emotion_acc, eval_audio_loss
 
 def freeze_transformer_layers(model, num_layer):
    for i, layer in enumerate(model.model.layers):

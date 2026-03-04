@@ -6,11 +6,11 @@ import argparse
 
 def main(parent_dir, audio_subdir):
     gt_text_path = os.path.join(parent_dir, "gt_text")
-    audio_dir = os.path.join(parent_dir, audio_subdir)
+    audio_dir = os.path.join(parent_dir, audio_subdir)  # # /root/autodl-tmp/EmoVoice/checkpoint/UT-EN-4/Emo-DB-2/pred_audio/neutral_prompt_speech
     output_dir = os.path.join(parent_dir, "pred_whisper_text")
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    model = whisper.load_model("/data/Shizihui/EmoVoice/ckp/large-v3.pt", device=device)
+    model = whisper.load_model("/root/autodl-tmp/EmoVoice/checkpoint/large-v3.pt", device=device)
     # model = whisper.load_model("large-v3", device=device)
 
     
@@ -18,7 +18,9 @@ def main(parent_dir, audio_subdir):
         for line in tqdm(file):
             id = line.split('\t')[0]
             audio_filename = id + '.wav'
+            # audio_filename = id
             audio_filepath = os.path.join(audio_dir, audio_filename)
+
             try:
                 result = model.transcribe(audio_filepath, language='en')
                 transcription = result['text'].strip()
@@ -31,7 +33,7 @@ def main(parent_dir, audio_subdir):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Transcribe audio files.')
-    parser.add_argument('--parent_dir', type=str, required=True, help='Path to the parent directory.')
+    parser.add_argument('--parent_dir', type=str, required=True, help='Path to the parent directory.')  # /root/autodl-tmp/EmoVoice/checkpoint/UT-EN-4/Emo-DB-2
     parser.add_argument('--audio_subdir', type=str, default='pred_audio/default_tone', help='Subdirectory for audio files relative to the parent directory.')
     args = parser.parse_args()
 

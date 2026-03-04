@@ -598,8 +598,13 @@ class slam_model_tts(slam_model):
         current_tokens = [None for _ in range(self.code_layer)]
         past_key_values = None
 
+        # print("generated_ids:",generated_ids)  # [3,500]
+        # print("current_tokens:",current_tokens)  # [1,3]=[None, None, None]
+        
         text_vocab_size = self.model_config.vocab_config.padded_text_vocabsize
+        print("text_vocab_size:",text_vocab_size)
         audio_vocab_size = self.model_config.vocab_config.padded_audio_vocabsize
+        print("audio_vocab_size:",audio_vocab_size)
         
         text_repetition_penalty = kwargs.get("text_repetition_penalty", 1.0)
         audio_repetition_penalty = kwargs.get("audio_repetition_penalty", 1.0)
@@ -637,15 +642,22 @@ class slam_model_tts(slam_model):
                 past_key_values=past_key_values,
                 use_cache=True,
             )
+            print("output:", outputs)
             
             logits = outputs.logits[0]                      # batch size is 1
+            print("output:", logits.shape)
             past_key_values = outputs.past_key_values       # Update past_key_values for the next step
 
             if not text_end:
                 xt_logits = logits[..., :text_vocab_size]
+                print("xt_logits shape:",xt_logits.shape)
+                print("xt_logits:",xt_logits)
                 xt_logits = self.repetition_penalty(xt_logits, generated_ids[0][:step], text_repetition_penalty)
+                print("xt_logits shape:",xt_logits.shape)
+                print("xt_logits:",xt_logits)
                 next_token_text = self.sample_next_token(xt_logits[-1, :], **kwargs)
-
+                print("next_token_text:",next_token_text)
+                breakpoint()
                 if next_token_text == eot:
                     text_end = True
                 
@@ -725,7 +737,7 @@ class slam_model_tts(slam_model):
 
         # Top-p filtering (nucleus sampling)
         if top_p < 1.0:
-            sorted_logits, sorted_indices = torch.sort(logits, descending=True)
+            sorted_logits, sorted_indices = torch.sort(logits, descending=True) # 1. 对 logits 进行降序排列
             cumulative_probs = torch.cumsum(F.softmax(sorted_logits, dim=-1), dim=-1)
 
             # Remove tokens with cumulative probability above the threshold

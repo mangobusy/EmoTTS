@@ -149,7 +149,8 @@ def main(kwargs: DictConfig):
 				batch[key] = batch[key].to(device) if isinstance(batch[key], torch.Tensor) else batch[key]
 
 			# audio_prompt_path = batch["neutral_speaker_wav"][0]
-			audio_prompt_path = "/data/Shizihui/EmoVoice/audios/EN/neutral/gpt4o_14699_neutral_verse.wav"
+			# audio_prompt_path = "/data/Shizihui/EmoVoice/audios/EN/neutral/gpt4o_14699_neutral_verse.wav"
+			audio_prompt_path = "/root/autodl-tmp/EmoVoice/audios/EN/neutral/gpt4o_15298_neutral_coral.wav"
 			# =======================================================================================
 			# audio_prompt_path = "/root/autodl-tmp/data/EmoVoice-DB-Raw/"+audio_prompt_path
 			# =======================================================================================

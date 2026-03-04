@@ -12,7 +12,7 @@ if __name__ == "__main__":
     parser.add_argument('--audio_subdir', type=str, default='/audio/angry', help='Subdirectory for audio files relative to the parent directory.')
     args = parser.parse_args()
 
-    pred_dir = os.path.join(args.pred, args.audio_subdir)  # /root/autodl-tmp/EmoVoice/checkpoint/tts_decode_test_rp_seed_greedy_kaiyuan +'/audio/angry'
+    pred_dir = os.path.join(args.pred, args.audio_subdir)  # /root/autodl-tmp/EmoVoice/checkpoint//UT-EN-4/EN-1 + pred_audio/neutral_prompt_speech
     output_path = os.path.join(args.pred, "emo1.log")
     model = AutoModel(model="iic/emotion2vec_plus_large")
     simis = []
@@ -34,10 +34,14 @@ if __name__ == "__main__":
                 data = json.loads(line.strip())
                 id =data["key"]
                 gt_path=data["target_wav"]
+                # gt_path="/root/autodl-tmp/data/EmoVoice-DB-Raw/"+gt_path
+                gt_path = "/root/autodl-tmp/data"+gt_path
+
                 pred_path=pred_dir+'/'+id+'.wav'
-                tgt_emo=data["emotion"]
-                if tgt_emo not in selected_labels:
-                    tgt_emo = "other"
+
+                # tgt_emo=data["emotion"]
+                # if tgt_emo not in selected_labels:
+                #     tgt_emo = "other"
 
                 if not os.path.exists(pred_path):
                     print(pred_path)
@@ -63,11 +67,11 @@ if __name__ == "__main__":
                     continue
 
                 # Update total and correct predictions
-                total_predictions += 1
-                if pred_emo == tgt_emo:
-                    correct_predictions += 1
-                    recall_stats[tgt_emo]['correct'] += 1
-                recall_stats[tgt_emo]['total'] += 1
+                # total_predictions += 1
+                # if pred_emo == tgt_emo:
+                #     correct_predictions += 1
+                #     recall_stats[tgt_emo]['correct'] += 1
+                # recall_stats[tgt_emo]['total'] += 1
 
                 simi = float(F.cosine_similarity(torch.FloatTensor([pred_emb]), torch.FloatTensor([tgt_emb])).item())
                 simis.append(simi)
@@ -90,6 +94,6 @@ if __name__ == "__main__":
                 recalls.append(recall)
                 print(f"Recall for {label}: {recall:.3f}", file=f)
 
-            # Calculate and print the average recall
+            # # Calculate and print the average recall
             average_recall = np.mean(recalls)
             print(f"Average Recall: {average_recall:.3f}", file=f)

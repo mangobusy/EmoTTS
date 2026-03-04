@@ -26,6 +26,10 @@ class SpeechDatasetJsonl(torch.utils.data.Dataset):
 
         self.en_dataset = dataset_config.get("en_dataset", False)
         self.prompt_template = "<SYSTEM>: {}\n "
+        # ===================================================================================
+        self.context_template = "<CONTEXT>: {}\n "
+        self.context_sentence_num = dataset_config.get("context_sentence_num", 1)  # 从配置中读取需要的历史句子数量
+        # ===================================================================================
         self.answer_template = "{}"
         self.inference_mode = dataset_config.get("inference_mode", False)
         self.seed = dataset_config.get("seed", 42)
@@ -198,12 +202,30 @@ class SpeechDatasetJsonl(torch.utils.data.Dataset):
         key = None
         audio_length = 0
         target_audio_length = 0
-
+        # context_sentence = 1
         source_audio = data_dict.get("source_wav", None)
         target_audio = data_dict.get("answer_cosyvoice_speech_token", None)
         source_text = data_dict.get("source_text", None)
         target_text = data_dict.get("target_text", None)
         key = data_dict.get("key", None)
+        # ===================================================================================
+        context_list = data_dict.get('context', None)
+        # print("self.context_sentence_num:", self.context_sentence_num)
+        if context_list:
+            # 2. 直接使用切片获取后 N 句话
+            # 比如 context_sentence=3，就取 [-3:]
+            # 如果列表长度不够，Python会自动返回全部现有的内容，不会越界报错
+            selected_context = context_list[-self.context_sentence_num:]
+            
+            # 3. 将取出的列表拼接成一个字符串，用空格 " " 隔开（如果想用回车隔开，可以换成 "\n"）
+            context_prompt = " ".join(selected_context)
+        else:
+            # 如果一开始 context 就是空的或者 None
+            context_prompt = None
+        # print("context_prompt:", context_prompt)
+        # breakpoint()
+        # ===================================================================================
+
         neutral_speaker_wav = data_dict.get("neutral_speaker_wav", None)
 
         # ===================================================================================
@@ -218,14 +240,20 @@ class SpeechDatasetJsonl(torch.utils.data.Dataset):
         target_audio, target_audio_length = self.extract_audio_feature(target_audio)
         # print("target_audio:", target_audio)
         prompt="Say this sentence. "
+        # prompt=context_prompt
         if self.use_emo:
             if "emotion_text_prompt" in data_dict:
                 emotion_text_prompt = data_dict.get("emotion_text_prompt" , None)
                 emotion_text_prompt = re.sub(r'[。！？\.,!\?]$', '', emotion_text_prompt)
                 emotion_text_prompt = re.sub(r'\.(?=.)', ',', emotion_text_prompt)
                 prompt = "Say this sentence with emotion of {}. ".format(emotion_text_prompt)
-  
+        # print("context_prompt:",context_prompt)
+        # breakpoint()
+        context = self.context_template.format(context_prompt) if context_prompt else ""
         prompt = self.prompt_template.format(prompt) #'<SYSTEM>: Say this sentence. \n '
+        prompt = context + prompt
+        # print("prompt:", prompt)
+        # breakpoint()
         prompt_ids = self.tokenizer.encode(prompt)
         # print("prompt_ids:", prompt_ids)
         prompt_ids = [self._input_t] + prompt_ids + [self._eot]
