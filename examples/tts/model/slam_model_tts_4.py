@@ -1,3 +1,4 @@
+from matplotlib.pyplot import step
 import torch
 import os
 import logging
@@ -186,7 +187,8 @@ class slam_model_tts(slam_model):
         if kwargs.get("inference_mode", False):
             return inputs_embeds, attention_mask
         
-
+        # ###############################################################################
+        # if self.train_config.modeling_paradigm == "serial" or self.train_config.modeling_paradigm == "emotion_audio":
         if self.train_config.modeling_paradigm == "serial":
             # print("labels shape:", labels.shape)  # [btz, code_layer, seq_length]
             # print("labels:", labels) # 把prompt和source text都标为-100，只保留了emotion token, answer text token和audio token
@@ -221,7 +223,9 @@ class slam_model_tts(slam_model):
             audio_labels = labels[:, :self.code_layer] if labels is not None else None
             model_outputs = self.llm(inputs_embeds=inputs_embeds, attention_mask=attention_mask, labels=text_labels)    # here we use the text token layer as the target label
 
+        # #############################################################################
         if self.train_config.modeling_paradigm == "parallel" or self.train_config.modeling_paradigm == "serial":
+        # if self.train_config.modeling_paradigm in ["parallel", "serial", "emotion_audio"]:
             x_ori = model_outputs.logits # [btz, seq_length, vocab_size]
             text_vocab_size = self.model_config.vocab_config.padded_text_vocabsize # 152200
             audio_vocab_size = self.model_config.vocab_config.padded_audio_vocabsize # 4160
@@ -254,17 +258,28 @@ class slam_model_tts(slam_model):
 
         text_acc = -1
         audio_acc = [-1 for _ in range(self.code_layer)] if self.code_layer > 0 else -1
+        audio_only = getattr(self.train_config, "audio_only", False)
         if self.metric:
             with torch.no_grad():
+                 # ##########################################################################
+                # if self.train_config.modeling_paradigm in ["parallel", "serial", "emotion_audio"]:  
                 if self.train_config.modeling_paradigm == "parallel" or self.train_config.modeling_paradigm == "serial":
-                    preds = torch.argmax(xt, -1)  # [1,132]
-                    # text_acc = compute_accuracy(preds.detach()[:, :-1], text_labels.detach()[:, 1:], ignore_label=-100)
-                    emotion_token_start = self.model_config.vocab_config.emotion_token_start
-                    emotion_token_end = emotion_token_start + self.model_config.vocab_config.emotion_token_count
-                    acc_labels = text_labels.detach().clone()
-                    emotion_mask = (acc_labels >= emotion_token_start) & (acc_labels < emotion_token_end)
-                    acc_labels[emotion_mask] = -100 # emotion token位置改成-100
-                    text_acc = compute_accuracy(preds.detach()[:, :-1], acc_labels[:, 1:], ignore_label=-100)
+                    # preds = torch.argmax(xt, -1)  # [1,132]
+                    # # text_acc = compute_accuracy(preds.detach()[:, :-1], text_labels.detach()[:, 1:], ignore_label=-100)
+                    # emotion_token_start = self.model_config.vocab_config.emotion_token_start
+                    # emotion_token_end = emotion_token_start + self.model_config.vocab_config.emotion_token_count
+                    # acc_labels = text_labels.detach().clone()
+                    # emotion_mask = (acc_labels >= emotion_token_start) & (acc_labels < emotion_token_end)
+                    # acc_labels[emotion_mask] = -100 # emotion token位置改成-100
+                    # text_acc = compute_accuracy(preds.detach()[:, :-1], acc_labels[:, 1:], ignore_label=-100)
+                    if not audio_only:
+                        preds = torch.argmax(xt, -1)  # [1,132]
+                        emotion_token_start = self.model_config.vocab_config.emotion_token_start
+                        emotion_token_end = emotion_token_start + self.model_config.vocab_config.emotion_token_count
+                        acc_labels = text_labels.detach().clone()
+                        emotion_mask = (acc_labels >= emotion_token_start) & (acc_labels < emotion_token_end)
+                        acc_labels[emotion_mask] = -100 # emotion token位置改成-100
+                        text_acc = compute_accuracy(preds.detach()[:, :-1], acc_labels[:, 1:], ignore_label=-100)
                     preds_audio = [torch.argmax(xa[i], -1) for i in range(self.code_layer)]
                     audio_acc = [compute_accuracy(preds_audio[i].detach()[:, :-1], audio_labels[:, i, 1:], ignore_label=-100) for i in range(self.code_layer)]
                 elif self.train_config.modeling_paradigm == "interleaved":
@@ -397,6 +412,23 @@ class slam_model_tts(slam_model):
                 return_dict: Optional[bool] = None,
                 **kwargs,
                 ):
+        
+        # # ############################################################
+        # if self.train_config.modeling_paradigm == "emotion_audio":
+        #     return self.serial_generate(
+        #         input_ids=input_ids,
+        #         attention_mask=attention_mask,
+        #         position_ids=position_ids,
+        #         past_key_values=past_key_values,
+        #         inputs_embeds=inputs_embeds,
+        #         labels=labels,
+        #         use_cache=use_cache,
+        #         output_attentions=output_attentions,
+        #         output_hidden_states=output_hidden_states,
+        #         return_dict=return_dict,
+        #         **kwargs,
+        #     )
+
         kwargs["inference_mode"] = True
 
         inputs_embeds, attention_mask = self.forward(
@@ -425,6 +457,7 @@ class slam_model_tts(slam_model):
         text_repetition_penalty = kwargs.get("text_repetition_penalty", 1.0)
         audio_repetition_penalty = kwargs.get("audio_repetition_penalty", 1.0)
         decode_text_only = kwargs.get("decode_text_only", False)
+        audio_only = kwargs.get("audio_only", getattr(self.train_config, "audio_only", False))
         upsampling_factor = kwargs.get("upsampling_factor", 1)
         do_layershift = kwargs.get("do_layershift", True)
         if do_layershift:
@@ -493,7 +526,12 @@ class slam_model_tts(slam_model):
                 xa_logits[i] = self.repetition_penalty(xa_logits[i], generated_ids[i][:step], audio_repetition_penalty)
 
             if not text_end:
-                next_token_text = self.sample_next_token(xt_logits[-1, :], **kwargs)
+                # next_token_text = self.sample_next_token(xt_logits[-1, :], **kwargs)
+                if audio_only:
+                    next_token_text = torch.tensor([pad_t], device=input_ids.device)
+                    text_end = True
+                else:
+                    next_token_text = self.sample_next_token(xt_logits[-1, :], **kwargs)
             else:
                 next_token_text = torch.tensor([pad_t], device=input_ids.device)
             
@@ -535,7 +573,11 @@ class slam_model_tts(slam_model):
 
         # Concatenate the generated tokens to form the complete sequence
         text_tokens = generated_ids[self.code_layer]
-        generated_ids[self.code_layer] = text_tokens[: (text_tokens == eot).nonzero(as_tuple=True)[0][0]] if eot in text_tokens else text_tokens
+        # generated_ids[self.code_layer] = text_tokens[: (text_tokens == eot).nonzero(as_tuple=True)[0][0]] if eot in text_tokens else text_tokens
+        if audio_only:
+            generated_ids[self.code_layer] = text_tokens[:0]
+        else:
+            generated_ids[self.code_layer] = text_tokens[: (text_tokens == eot).nonzero(as_tuple=True)[0][0]] if eot in text_tokens else text_tokens
 
         if eoa in generated_ids[self.code_layer - 1] and do_layershift:
             end_ids = (generated_ids[self.code_layer - 1] == eoa).nonzero(as_tuple=True)[0][0]
@@ -595,6 +637,7 @@ class slam_model_tts(slam_model):
         text_repetition_penalty = kwargs.get("text_repetition_penalty", 1.0)
         audio_repetition_penalty = kwargs.get("audio_repetition_penalty", 1.0)
         decode_text_only = kwargs.get("decode_text_only", False)
+        audio_only = kwargs.get("audio_only", getattr(self.train_config, "audio_only", False))
         do_layershift = kwargs.get("do_layershift", True)
         if do_layershift:
             layershift = layer_shift
@@ -642,8 +685,12 @@ class slam_model_tts(slam_model):
                 # 假设 step 0 是必须生成 Emotion 的位置
                 # 如果你的 prompt 已经包含了 emotion，这里需要调整条件
                 is_emotion_step = (step == 0) 
+                is_direct_audio_step = audio_only and step > 0
 
-                if is_emotion_step:
+                # if is_emotion_step:
+                if is_direct_audio_step:
+                    next_token_text = torch.tensor([eot], device=input_ids.device)
+                elif is_emotion_step:
                     # [关键点]：如果是情感步，我们需要看 Emotion 范围的 Logits，而不是只看 Text
                     # 先取出足够覆盖 Emotion 区域的 Logits
                     # 假设 emotion id 在 text id 后面
@@ -663,7 +710,10 @@ class slam_model_tts(slam_model):
                     next_token_text = self.sample_next_token(masked_logits[-1, :], **kwargs)
                     
                     emotion_generated = True # 标记完成
-                    
+                # # ######################################################
+                # elif self.train_config.modeling_paradigm == "emotion_audio" and emotion_generated:
+                #     next_token_text = torch.tensor([eot], device=input_ids.device)
+
                 else:
                     # --- 标准文本生成 ---
                     # 此时只看 Text 范围
@@ -716,7 +766,17 @@ class slam_model_tts(slam_model):
 
         # ... (后续处理代码保持不变) ...
         text_tokens = generated_ids[0]
-        if eot in text_tokens:
+        # if eot in text_tokens:
+        if audio_only:
+            generated_ids.append(text_tokens[:0])
+            if eot in text_tokens:
+                end_text_id = (text_tokens == eot).nonzero(as_tuple=True)[0][0]
+                for i in range(self.code_layer):
+                    generated_ids[i] = generated_ids[i][end_text_id + 1:]
+            else:
+                for i in range(self.code_layer):
+                    generated_ids[i] = []
+        elif eot in text_tokens:
             end_text_id = (text_tokens == eot).nonzero(as_tuple=True)[0][0]
             generated_ids.append(text_tokens[: end_text_id ] if eot in text_tokens else text_tokens)
             for i in range(self.code_layer):

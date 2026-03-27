@@ -1,4 +1,5 @@
 #!/bin/bash
+export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 export PYTHONPATH=$PYTHONPATH:/root/autodl-tmp/EmoVoice/src
 export CUDA_VISIBLE_DEVICES=0,1,2,3
 export TOKENIZERS_PARALLELISM=false
@@ -27,13 +28,15 @@ TEXT_LOSS_WEIGHT=1.0
 shuffle_train=true
 gradient_accumulation_steps=1
 context_sentence_num=1
+use_text_stream=true
+audio_only=true
 # code settings
 num_latency_tokens=0                # number of latency tokens (in front of the generated audio tokens)
 do_layershift=false                 # if false, tokens in each layers use the same codebook, otherwise, use different codebooks
 
 # dataset settings
-train_data_path="/root/autodl-tmp/data/Data_preprocess/Total/train-context.jsonl"
-val_data_path="/root/autodl-tmp/data/Data_preprocess/Total/val-context.jsonl"
+train_data_path="/root/autodl-tmp/data/Data_preprocess/Total/backup/train-context.jsonl"
+val_data_path="/root/autodl-tmp/data/Data_preprocess/Total/backup/val-context.jsonl"
 # train_data_path="/root/autodl-tmp/data/story_audio_w_emotion_tra/MsceneSpeech/MsceneSpeech_train_emotion.jsonl"
 # val_data_path="/root/autodl-tmp/data/VoiceAssistant-400K-v2/val_0.jsonl"
 
@@ -44,7 +47,7 @@ use_fp16=true
 use_peft=false
 num_epochs=8
 lr=1e-4
-warmup_steps=5000
+warmup_steps=1000
 total_steps=100000
 
 # validation settings
@@ -59,7 +62,7 @@ group_decode=true
 group_decode_adapter_type=linear
 
 # log settings
-exp_name="UT-EN-25"
+exp_name="UT-EN-32-final"
 
 wandb_entity_name=u03zs21-sun-yat-sen-university
 wandb_project_name=SLAM-Omni
@@ -96,12 +99,14 @@ hydra.run.dir=$output_dir \
 ++dataset_config.vocab_config.total_vocabsize=$total_vocabsize \
 ++dataset_config.num_latency_tokens=$num_latency_tokens \
 ++dataset_config.do_layershift=$do_layershift \
-++dataset_config.use_text_stream=true \
+++dataset_config.use_text_stream=$use_text_stream \
 ++dataset_config.use_emotion_tokens=true \
+++dataset_config.audio_only=$audio_only \
 ++train_config.use_emotion_token_loss=true \
 ++train_config.emotion_token_loss_weight=$EMOTION_LOSS_WEIGHT \
 ++train_config.audio_token_loss_weight=$AUDIO_LOSS_WEIGHT \
 ++train_config.text_token_loss_weight=$TEXT_LOSS_WEIGHT \
+++train_config.audio_only=$audio_only \
 ++train_config.model_name=tts \
 ++train_config.num_epochs=$num_epochs \
 ++train_config.freeze_encoder=true \

@@ -30,6 +30,9 @@ def main_hydra(cfg: DictConfig):
 def main(kwargs: DictConfig):
 	train_config, fsdp_config, model_config, log_config, dataset_config, decode_config = kwargs.train_config, kwargs.fsdp_config, kwargs.model_config, kwargs.log_config,kwargs.dataset_config, kwargs.decode_config
 	OmegaConf.set_struct(kwargs,False)
+	if hasattr(train_config, "audio_only"):
+		dataset_config.audio_only = train_config.audio_only
+		decode_config.audio_only = train_config.audio_only
 	del kwargs["train_config"]
 	del kwargs["fsdp_config"]
 	del kwargs["model_config"]
@@ -99,6 +102,7 @@ def main(kwargs: DictConfig):
 	code_layer = model_config.vocab_config.code_layer
 	num_latency_tokens = dataset_config.num_latency_tokens
 	modeling_paradigm = dataset_config.modeling_paradigm
+	audio_only = dataset_config.get("audio_only", False) or train_config.get("audio_only", False)
 	interleaved_text_token_num = dataset_config.interleaved_text_token_num
 	interleaved_audio_token_num = dataset_config.interleaved_audio_token_num
 
@@ -158,11 +162,14 @@ def main(kwargs: DictConfig):
 			start_time = time.time()
 			if modeling_paradigm == "parallel" or modeling_paradigm == "interleaved":
 				model_outputs = model.generate(**batch, **decode_config)
+			# ##################################################################
 			elif modeling_paradigm == "serial":
+			# elif modeling_paradigm == "serial" or modeling_paradigm == "emotion_audio":
 				model_outputs = model.serial_generate(**batch, **decode_config)
-			# print("model_outputs:", model_outputs)
-			# print("model_outputs shape", len(model_outputs))
+			
+			# ##################################################################
 			if modeling_paradigm == "parallel" or modeling_paradigm == "serial":
+			# if modeling_paradigm == "parallel" or modeling_paradigm == "serial" or modeling_paradigm == "emotion_audio":
 				text_outputs = model_outputs[code_layer]
 				audio_outputs = model_outputs[:code_layer]
 			elif modeling_paradigm == "interleaved":
@@ -184,27 +191,40 @@ def main(kwargs: DictConfig):
 				if emotion_tokens:
 					decoded_emotion = emotion_values_from_tokens(emotion_tokens, model_config.vocab_config)
 					logger.info(f"Predicted Emotion [V, A]: {decoded_emotion}")
-			output_text = model.tokenizer.decode(text_token_list, add_special_tokens=False, skip_special_tokens=True)
-			
+			# output_text = model.tokenizer.decode(text_token_list, add_special_tokens=False, skip_special_tokens=True)
+			output_text = "" if audio_only else model.tokenizer.decode(text_token_list, add_special_tokens=False, skip_special_tokens=True)
+
 			for key, source_text, target_text, generated_text in zip(batch["keys"], batch["source_texts"], batch["target_texts"], [output_text]):
-				q.write(key + "\t" + source_text + "\n")
-				if "chuanxing" in dataset_config.val_data_path:
-					target_text = target_text.replace('\n', '')
-				gt.write(key + "\t" + target_text + "\n")
-				generated_text = generated_text.replace('\n', '')
+				# q.write(key + "\t" + source_text + "\n")
+				# if "chuanxing" in dataset_config.val_data_path:
+				# 	target_text = target_text.replace('\n', '')
+				# gt.write(key + "\t" + target_text + "\n")
+				# generated_text = generated_text.replace('\n', '')
+				if not audio_only:
+					q.write(key + "\t" + source_text + "\n")
+					if "chuanxing" in dataset_config.val_data_path:
+						target_text = target_text.replace('\n', '')
+					gt.write(key + "\t" + target_text + "\n")
+					generated_text = generated_text.replace('\n', '')
+					pred.write(key + "\t" + generated_text + "\n")
 				pred.write(key + "\t" + generated_text + "\n")
 				if decoded_emotion is not None:
 					emo.write(key + f"\t{decoded_emotion[0]:.6f}\t{decoded_emotion[1]:.6f}\n")
 				else:
 					emo.write(key + "\tNA\tNA\n")
 
-				logger.info(f"Target Text: {target_text}")
-				logger.info(f"Generated Text: {generated_text}")
+				# logger.info(f"Target Text: {target_text}")
+				# logger.info(f"Generated Text: {generated_text}")
+				if not audio_only:
+					logger.info(f"Target Text: {target_text}")
+					logger.info(f"Generated Text: {generated_text}")
 
 			if output_text_only or decode_config.decode_text_only:
 				continue
 			
+			# ###################################################################
 			if modeling_paradigm != "serial":
+			# if modeling_paradigm not in ["serial", "emotion_audio"]:
 				if audio_outputs[0].shape[0] == decode_config.max_new_tokens:	# if the audio token is too long, skip (bad case)
 					logger.warning(f"Audio token is too long, skip. You can try to increase the max_new_tokens in the decode_config.")
 					continue

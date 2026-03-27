@@ -118,6 +118,17 @@ def set_tokenizer_params(tokenizer: LlamaTokenizer):
 def byte2mb(x):
     return int(x / 2**20)
 
+def _get_grad_norm(model):
+    if hasattr(model, "get_global_grad_norm"):
+        grad_norm = model.get_global_grad_norm()
+    elif hasattr(model, "clip_grad_norm_"):
+        grad_norm = model.clip_grad_norm_(float("inf"))
+    else:
+        return 0.0
+
+    if isinstance(grad_norm, torch.Tensor):
+        grad_norm = grad_norm.detach().float().item()
+    return float(grad_norm)
 
 def train(
     model,
@@ -226,6 +237,20 @@ def train(
                 # deepspeed should handle gradient accumulate
                 model.backward(loss)
                 model.step()
+
+                is_grad_accum_boundary = model.is_gradient_accumulation_boundary()
+
+                if (
+                    log_config.use_wandb
+                    and is_grad_accum_boundary
+                    and step % log_config.log_interval == 0
+                ):
+                    grad_log = {"train_inner/grad_norm": _get_grad_norm(model)}
+                    if train_config.enable_fsdp or train_config.enable_ddp:
+                        if rank == 0:
+                            wandb.log(grad_log, step=(epoch * total_length + step))
+                    else:
+                        wandb.log(grad_log, step=(epoch * total_length + step))
 
                 if (step + 1) % gradient_accumulation_steps == 0 or step == len(
                     train_dataloader

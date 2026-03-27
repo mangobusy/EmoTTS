@@ -175,6 +175,9 @@ class TrainConfig:
     # modeling_paradigm:str = field(default="parallel", metadata={
     #     "help": "alternative: interleaved"
     # })
+    # modeling_paradigm: str = field(default="serial", metadata={
+    #     "help": "alternative: interleaved, parallel, serial, emotion_audio"
+    # })
     modeling_paradigm: str = field(default="serial", metadata={
         "help": "alternative: interleaved"
     })
@@ -204,6 +207,9 @@ class TrainConfig:
         "help": "Weight B for audio token next-token loss"})
     text_token_loss_weight: float = field(default=1.0, metadata={
         "help": "Weight C for text token next-token loss"})
+    audio_only: bool = field(default=False, metadata={
+        "help": "If true, disable answer text generation and generate audio right after emotion tokens"})
+
     shuffle_train: bool = field(default=True, metadata={
     "help": "Whether to shuffle training data order (set false to keep dataset order)"})
 
@@ -238,6 +244,7 @@ class DataConfig:
     modeling_paradigm: str = field(default="serial", metadata={
         "help": "alternative: interleaved"
     })
+    
     # modeling_paradigm: str = field(default="parallel", metadata={
     #     "help": "alternative: interleaved"
     # })
@@ -248,6 +255,8 @@ class DataConfig:
         "help": "Whether to load emotion labels (arousal, valence) from dataset"})
     use_emotion_tokens: bool = field(default=True, metadata={
         "help": "Whether to map emotion labels to discrete tokens and prepend to text labels"})
+    audio_only: bool = field(default=False, metadata={
+        "help": "If true, dataset will not include answer text tokens"})
     # =============================================================================
     context_sentence_num: int = 1
 
@@ -258,6 +267,7 @@ class DecodeConfig:
     max_new_tokens: int = 256
     min_length: int = 10
     temperature: float = 1.0
+    audio_only: bool = False
     top_k: int = 50
     top_p: float = 1.0
     num_beams: int = 1

@@ -36,7 +36,9 @@ class SpeechDatasetJsonl(torch.utils.data.Dataset):
         self.modeling_paradigm = dataset_config.get("modeling_paradigm", "parallel")
         self.interleaved_text_token_num = dataset_config.get("interleaved_text_token_num", 12)
         self.interleaved_audio_token_num = dataset_config.get("interleaved_audio_token_num", 36)
+        # #############################################################################
         assert self.modeling_paradigm in ["parallel", "interleaved", "serial"], "modeling_paradigm must be one of [parallel, interleaved]"
+        # assert self.modeling_paradigm in ["parallel", "interleaved", "serial", "emotion_audio"], "modeling_paradigm must be one of [parallel, interleaved, serial, emotion_audio]"
 
         # vocab config
         self.vocab_config = dataset_config.get("vocab_config", None)
@@ -62,6 +64,7 @@ class SpeechDatasetJsonl(torch.utils.data.Dataset):
         self.special_token_t = self._answer_t
         self.num_latency_tokens = dataset_config.get("num_latency_tokens", 0)
         self.use_emotion_tokens = dataset_config.get("use_emotion_tokens", False)
+        self.audio_only = dataset_config.get("audio_only", False)
         self.emotion_token_start = self.vocab_config.emotion_token_start
         self.emotion_token_count = self.vocab_config.emotion_token_count
 
@@ -211,7 +214,7 @@ class SpeechDatasetJsonl(torch.utils.data.Dataset):
         # ===================================================================================
         context_list = data_dict.get('context', None)
         # print("self.context_sentence_num:", self.context_sentence_num)
-        if context_list:
+        if self.context_sentence_num > 0 and context_list:
             # 2. 直接使用切片获取后 N 句话
             # 比如 context_sentence=3，就取 [-3:]
             # 如果列表长度不够，Python会自动返回全部现有的内容，不会越界报错
@@ -312,7 +315,8 @@ class SpeechDatasetJsonl(torch.utils.data.Dataset):
         # ===================================================================================
 
         answer_text = self.answer_template.format(target_text)
-        answer_text_ids = self.tokenizer.encode(answer_text)  # [answer]
+        # answer_text_ids = self.tokenizer.encode(answer_text)  # [answer]
+        answer_text_ids = [] if self.audio_only else self.tokenizer.encode(answer_text)  # [answer]
         # print("answer_text_ids:", answer_text_ids)
         answer_text_ids.append(self._eot) # [answer,eot]
         # print("answer_text_ids add eot:", answer_text_ids)
@@ -330,6 +334,30 @@ class SpeechDatasetJsonl(torch.utils.data.Dataset):
         emotion_token_len = len(emotion_token_ids)
         # print("emotion_token_len:", emotion_token_len) # 2
         # breakpoint()
+
+        # # #################################################################
+        # if self.modeling_paradigm == "emotion_audio":
+        #     answer_text_ids = torch.tensor([self._eot], dtype=torch.int64)
+        #     if emotion_token_len > 0:
+        #         answer_text_ids = torch.cat((emotion_token_ids, answer_text_ids), dim=0)
+        #     answer_length = len(answer_text_ids) + target_audio_length
+        #     answer_ids = torch.full((self.code_layer, answer_length), -1)
+        #     labels_ids = copy.deepcopy(answer_ids)
+        #     ori_example_ids = copy.deepcopy(example_ids)
+
+        #     for i in range(self.code_layer):
+        #         labels_ids[i] = torch.cat((answer_text_ids.unsqueeze(0), target_audio[i].unsqueeze(0)), dim=1)
+        #         answer_ids[i] = torch.cat((answer_text_ids.unsqueeze(0), self.layershift(target_audio[i], i).unsqueeze(0)), dim=1)
+        #     example_ids = []
+        #     whole_labels_ids = []
+        #     for i in range(self.code_layer):
+        #         example_ids.append(torch.cat((ori_example_ids[0], answer_ids[i].unsqueeze(0)), dim=1))
+        #         whole_labels_ids.append(torch.cat((ori_example_ids[0], labels_ids[i].unsqueeze(0)), dim=1))
+        #     example_ids = torch.stack(example_ids).squeeze(1)
+        #     labels_ids = torch.stack(whole_labels_ids).squeeze(1)
+        #     labels_ids[:, :input_length + prompt_length + 3] = -1
+
+
         if self.modeling_paradigm == "parallel":
             answer_audio_length = target_audio_length + emotion_token_len
             answer_length = max(len(answer_text_ids), answer_audio_length)

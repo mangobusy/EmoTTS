@@ -73,6 +73,8 @@ def main(kwargs: DictConfig):
                                                                           kwargs.model_config, \
                                                                           kwargs.log_config, \
                                                                           kwargs.dataset_config
+    if hasattr(train_config, "audio_only"):
+        dataset_config.audio_only = train_config.audio_only
     
     fsdp_config.use_fp16 = train_config.use_fp16
     OmegaConf.set_struct(kwargs,False)

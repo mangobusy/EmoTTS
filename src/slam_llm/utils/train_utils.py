@@ -16,6 +16,7 @@ from torch.distributed.fsdp import StateDictType
 from torch.distributed.fsdp.sharded_grad_scaler import ShardedGradScaler
 from tqdm import tqdm
 from transformers import LlamaTokenizer
+from torch.nn.utils import clip_grad_norm_
 
 from slam_llm.utils.checkpoint_handler import (
     save_model_checkpoint, 
@@ -38,6 +39,21 @@ def set_tokenizer_params(tokenizer: LlamaTokenizer):
 # Converting Bytes to Megabytes
 def byte2mb(x):
     return int(x / 2**20)
+
+def _get_grad_norm(model):
+    if hasattr(model, "get_global_grad_norm"):
+        grad_norm = model.get_global_grad_norm()
+    elif hasattr(model, "clip_grad_norm_"):
+        grad_norm = model.clip_grad_norm_(float("inf"))
+    else:
+        parameters = [p for p in model.parameters() if p.grad is not None]
+        if not parameters:
+            return 0.0
+        grad_norm = clip_grad_norm_(parameters, float("inf"))
+
+    if isinstance(grad_norm, torch.Tensor):
+        grad_norm = grad_norm.detach().float().item()
+    return float(grad_norm)
 
 def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_scheduler, gradient_accumulation_steps, train_config, log_config, fsdp_config=None, local_rank=None, rank=None):
     """
@@ -83,6 +99,7 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
     best_val_audio_acc =0.0
     best_val_emotion_acc = 0.0
     stage = getattr(train_config, 'training_stage', 1)
+    audio_only = getattr(train_config, "audio_only", False)
     for epoch in range(train_config.num_epochs):
         epoch_start_time = time.perf_counter()
         with MemoryTrace() as memtrace:  # track the memory usage
@@ -135,7 +152,9 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                     acc = rest[0] if rest else -1 # text_acc
                     audio_acc = rest[1] if rest else -1   # audio acc
 
+                    # ######################################################################
                     if train_config.modeling_paradigm == "parallel" or train_config.modeling_paradigm == "serial":
+                    # if train_config.modeling_paradigm in ["parallel", "serial", "emotion_audio"]:
                         layer_loss = rest[2] if rest else -1
                     else:
                         layer_loss = [0]
@@ -182,7 +201,9 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                     else:
                         # Stage 2 Logs
                         log_dict["Total Loss"] = loss
-                        log_dict["Text Accuracy"] = acc
+                        # log_dict["Text Accuracy"] = acc
+                        if not audio_only:
+                            log_dict["Text Accuracy"] = acc
                         for layer, a_acc in enumerate(audio_acc):
                             log_dict[f"Audio Accuracy (layer{layer})"] = a_acc
 
@@ -238,6 +259,9 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                     scaler.scale(loss).backward()
                     
                     if (step + 1) % gradient_accumulation_steps == 0 or step == len(train_dataloader) - 1:
+                        scaler.unscale_(optimizer)
+                        grad_norm = _get_grad_norm(model)
+
                         scaler.step(optimizer)
                         scaler.update()                        
 
@@ -254,15 +278,15 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                         # print("gradient_accumulation_steps - 1:", gradient_accumulation_steps - 1)
                         # if log_config.use_wandb and step % log_config.log_interval == gradient_accumulation_steps - 1:
                         if log_config.use_wandb:
-                            
+                            grad_log = {"lr": current_lr, "train_inner/grad_norm": grad_norm}
                             if train_config.enable_fsdp or train_config.enable_ddp:
                                 if rank==0:
-                                    wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
-                                    # wandb.log({"lr":current_lr}, step=global_opt_step)
+                                    # wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
+                                    wandb.log(grad_log, step=(epoch * total_length + step))
                                     
                             else:
-                                wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
-                                # wandb.log({"lr":current_lr}, step=global_opt_step)
+                                # wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
+                                wandb.log(grad_log, step=(epoch * total_length + step))
 
                             # print("True 2")
                             # breakpoint()
@@ -272,6 +296,7 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                     # regular backpropagation when fp16 is not used
                     loss.backward()
                     if (step + 1) % gradient_accumulation_steps == 0 or step == len(train_dataloader) - 1:
+                        grad_norm = _get_grad_norm(model)
                         optimizer.step()
                         
                         if lr_scheduler is not None:
@@ -282,13 +307,16 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                         if current_lr == 0:
                             break
                         if log_config.use_wandb and step % log_config.log_interval == 0:
+                            grad_log = {"lr": current_lr, "train_inner/grad_norm": grad_norm}
                             if train_config.enable_fsdp or train_config.enable_ddp:
                                 if rank==0:
                                     wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
+                                    wandb.log(grad_log, step=(epoch * total_length + step))
                                     # wandb.log({"lr":current_lr}, step=global_opt_step)
                                     
                             else:
                                 wandb.log({"lr":current_lr}, step=(epoch * total_length + step))
+                                wandb.log(grad_log, step=(epoch * total_length + step))
                                 # wandb.log({"lr":current_lr}, step=global_opt_step)
 
                         optimizer.zero_grad()
@@ -316,7 +344,8 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                             f"Epoch: {epoch+1}, step {step}/{len(train_dataloader)} "
                             f"(loss: {loss.detach().float():.4f}, audio_loss: {audio_loss_value:.4f}, "
                             f"emo_loss: {emotion_loss_value:.4f}, audio_acc: {audio_acc[0]:.4f}, "
-                            f"text_acc: {acc:.4f},"
+                            # f"text_acc: {acc:.4f},"
+                            f"{'' if audio_only else f'text_acc: {acc:.4f},'}"
                             f"emo_acc: {emotion_acc_value:.4f})"
                         )
                 # else:
@@ -521,11 +550,16 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                             val_emotion_acc.append(-1)
                     
                         if log_config.use_wandb:
+                            valid_log = {"valid/val_loss":eval_loss, "valid/val_perplexity":eval_ppl, "valid/best_val_loss":best_val_loss, "valid/val_emotion_acc":val_emotion_acc[-1], "valid/val_audio_acc":val_audio_acc[-1], "valid/val_audio_loss":eval_audio_loss, "valid/val_best_audio_acc":best_val_audio_acc, "valid/val_best_emotion_acc":best_val_emotion_acc}
+                            if not audio_only:
+                                valid_log["valid/val_text_acc"] = val_text_acc[-1]
+                                valid_log["valid/val_best_text_acc"] = best_val_text_acc
                             if train_config.enable_fsdp or train_config.enable_ddp:
                                 if rank==0:
-                                    wandb.log({"valid/val_loss":eval_loss, "valid/val_perplexity":eval_ppl, "valid/best_val_loss":best_val_loss, "valid/val_text_acc":val_text_acc[-1], "valid/val_emotion_acc":val_emotion_acc[-1], "valid/val_audio_acc":val_audio_acc[-1], "valid/val_audio_loss":eval_audio_loss,"valid/val_best_audio_acc":best_val_audio_acc, "valid/val_best_text_acc":best_val_text_acc, "valid/val_best_emotion_acc":best_val_emotion_acc })
+                                    wandb.log(valid_log)
+
                             else:
-                                wandb.log({"valid/val_loss":eval_loss, "valid/val_perplexity":eval_ppl, "valid/best_val_loss":best_val_loss, "valid/val_text_acc":val_text_acc[-1], "valid/val_emotion_acc":val_emotion_acc[-1],"valid/val_audio_acc":val_audio_acc[-1], "valid/val_audio_loss":eval_audio_loss,"valid/val_best_audio_acc":best_val_audio_acc, "valid/val_best_text_acc":best_val_text_acc, "valid/val_best_emotion_acc":best_val_emotion_acc })
+                                wandb.log(valid_log)
 
                 if train_config.run_test_during_validation and stage != 1:
                     if train_config.enable_fsdp or train_config.enable_ddp:
@@ -592,7 +626,12 @@ def train(model, train_dataloader,eval_dataloader, tokenizer, optimizer, lr_sche
                         logger.info(f"Epoch {epoch+1}: ppl={train_perplexity:.4f}, loss={train_epoch_loss:.4f}, acc={train_epoch_acc:.4f}, time {epoch_end_time}s")
                     # wandb.log({"train/train_perplexity":train_perplexity, "train/train_epoch_loss":train_epoch_loss, "train/train_epoch_acc":train_epoch_acc, "train/train_epoch_audio_acc":train_epoch_audio_acc})
             else:
-                wandb.log({"train_perplexity":train_perplexity, "train_epoch_loss":train_epoch_loss, "train_epoch_text_acc":train_epoch_acc, "train_epoch_audio_acc":train_epoch_audio_acc})
+                # wandb.log({"train_perplexity":train_perplexity, "train_epoch_loss":train_epoch_loss, "train_epoch_text_acc":train_epoch_acc, "train_epoch_audio_acc":train_epoch_audio_acc})
+                train_log = {"train_perplexity":train_perplexity, "train_epoch_loss":train_epoch_loss, "train_epoch_audio_acc":train_epoch_audio_acc}
+                if not audio_only:
+                    train_log["train_epoch_text_acc"] = train_epoch_acc
+                wandb.log(train_log)
+
 
         if train_config.enable_fsdp or train_config.enable_ddp:
             if rank==0:
