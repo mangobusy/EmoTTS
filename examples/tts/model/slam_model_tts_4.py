@@ -119,6 +119,34 @@ class slam_model_tts(slam_model):
         self.code_layer = self.model_config.vocab_config.code_layer
         self.group_decode_adapter = group_decode_adapter
 
+    def _gaussian_soft_ce_on_emotion_slice(
+        self,
+        logits,
+        target_token_ids,
+        token_start,
+        token_end,
+        sigma,
+    ):
+        """
+        Compute soft CE on an emotion slice (valence or arousal), while keeping
+        normalization on the full vocabulary via log_softmax(logits).
+        """
+        if logits.numel() == 0:
+            return torch.tensor([], device=logits.device, dtype=logits.dtype)
+
+        if sigma is None or sigma <= 0:
+            return F.cross_entropy(logits, target_token_ids, reduction="none")
+
+        local_targets = target_token_ids - token_start
+        num_bins = token_end - token_start
+        positions = torch.arange(num_bins, device=logits.device, dtype=logits.dtype).unsqueeze(0)
+        centers = local_targets.to(logits.dtype).unsqueeze(-1)
+        soft_targets = torch.exp(-0.5 * ((positions - centers) / sigma) ** 2)
+        soft_targets = soft_targets / soft_targets.sum(dim=-1, keepdim=True).clamp_min(1e-12)
+
+        log_probs = F.log_softmax(logits, dim=-1)[:, token_start:token_end]
+        return -(soft_targets * log_probs).sum(dim=-1)
+
     def forward(
         self,
         input_ids: torch.LongTensor = None,
@@ -342,14 +370,47 @@ class slam_model_tts(slam_model):
                     text_token_loss = raw_losses[is_text].mean()
                 
                 if is_emotion.any():
-                    emotion_loss = raw_losses[is_emotion].mean()
+                    # emotion_loss = raw_losses[is_emotion].mean()
+                    emotion_logits = shifted_logits[is_emotion]
+                    emotion_targets = shifted_labels[is_emotion]
+                    emotion_bins = self.model_config.vocab_config.emotion_bins
+                    emotion_split = emotion_token_start + emotion_bins
+                    gaussian_sigma = float(getattr(self.train_config, "emotion_soft_target_sigma", 1.5))
+
+                    valence_mask = emotion_targets < emotion_split
+                    arousal_mask = ~valence_mask
+                    emotion_loss_values = []
+
+                    if valence_mask.any():
+                        emotion_loss_values.append(
+                            self._gaussian_soft_ce_on_emotion_slice(
+                                logits=emotion_logits[valence_mask],
+                                target_token_ids=emotion_targets[valence_mask],
+                                token_start=emotion_token_start,
+                                token_end=emotion_split,
+                                sigma=gaussian_sigma,
+                            )
+                        )
+                    if arousal_mask.any():
+                        emotion_loss_values.append(
+                            self._gaussian_soft_ce_on_emotion_slice(
+                                logits=emotion_logits[arousal_mask],
+                                target_token_ids=emotion_targets[arousal_mask],
+                                token_start=emotion_split,
+                                token_end=emotion_token_end,
+                                sigma=gaussian_sigma,
+                            )
+                        )
+
+                    emotion_loss = torch.cat(emotion_loss_values).mean() if emotion_loss_values else torch.tensor(0.0, device=xt.device)
                     
                     # [5] 计算准确率 (仅用于监控，不参与梯度)
                     with torch.no_grad():
                         # 获取情感位置的预测结果 (在全词表中取 argmax)
-                        emotion_preds = torch.argmax(shifted_logits[is_emotion], dim=-1)
-                        emotion_targets = shifted_labels[is_emotion]
-                        
+                        # emotion_preds = torch.argmax(shifted_logits[is_emotion], dim=-1)
+                        # emotion_targets = shifted_labels[is_emotion]
+                        emotion_preds = torch.argmax(emotion_logits, dim=-1)
+
                         # 只有当模型在 152200 个词里准确选中了那个情感词，才算对
                         correct = (emotion_preds == emotion_targets).float()
                         emotion_acc = correct.mean()

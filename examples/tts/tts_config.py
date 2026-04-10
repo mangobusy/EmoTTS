@@ -212,6 +212,8 @@ class TrainConfig:
 
     shuffle_train: bool = field(default=True, metadata={
     "help": "Whether to shuffle training data order (set false to keep dataset order)"})
+    emotion_soft_target_sigma: float = field(default=1.5, metadata={
+        "help": "Gaussian sigma (in bin units) for valence/arousal soft targets; <=0 falls back to hard CE"})
 
 @dataclass
 class DataConfig:

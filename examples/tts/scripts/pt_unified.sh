@@ -29,7 +29,7 @@ shuffle_train=true
 gradient_accumulation_steps=1
 context_sentence_num=1
 use_text_stream=true
-audio_only=true
+audio_only=false
 # code settings
 num_latency_tokens=0                # number of latency tokens (in front of the generated audio tokens)
 do_layershift=false                 # if false, tokens in each layers use the same codebook, otherwise, use different codebooks
@@ -53,7 +53,7 @@ total_steps=100000
 # validation settings
 # -----------------------------------------------------------------------------------
 # validation_interval=10000
-validation_interval=500
+validation_interval=20
 # -----------------------------------------------------------------------------------
 
 split_size=0.01
@@ -62,7 +62,7 @@ group_decode=true
 group_decode_adapter_type=linear
 
 # log settings
-exp_name="UT-EN-32-final"
+exp_name="UT-EN-34-final"
 
 wandb_entity_name=u03zs21-sun-yat-sen-university
 wandb_project_name=SLAM-Omni
